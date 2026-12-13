@@ -45,10 +45,10 @@ test('multiple keys group separately and remain available to later elements', ()
   ]);
 });
 
-test('only keys correlate: inner variables shadow incoming non-key bindings', () => {
+test('a group without keys preserves incoming bindings and counts all its matches', () => {
   const result = run(`DATA { :outer :value 99 . :a :p 1, 2 . }
     RULE { ?s :out ?v ; :count ?n } WHERE {
-      ?s :value ?v . GROUP { ?s :p ?v } [ ?n := COUNT(*) ]
+      ?s :value ?v . GROUP { ?item :p ?amount } [ ?n := COUNT(*) ]
     }`);
   assert.equal(outputs(result)[0].s.value, 'http://example/outer');
   assert.equal(outputs(result)[0].o.value, 99);
@@ -104,7 +104,7 @@ test('MIN and MAX retain the original RDF terms and order numeric values', () =>
   const result = run(`DATA { :a :p 10, 2.0 ; :label "z"@en, "a"@en . }
     RULE { :result :out ?min ; :max ?max ; :smallestLabel ?label } WHERE {
       GROUP { ?s :p ?v } [ ?min := MIN(?v), ?max := MAX(?v) ]
-      GROUP { ?s :label ?v } [ ?label := MIN(?v) ]
+      GROUP { ?item :label ?name } [ ?label := MIN(?name) ]
     }`);
   assert.deepEqual(outputs(result)[0].o, { type: 'literal', value: 2, datatype: XSD_DECIMAL, lang: null, langDir: null });
   assert.equal(result.inferred.find((triple) => triple.p.value === 'http://example/max').o.value, 10);
@@ -223,11 +223,11 @@ test('recursive aggregation violates stratification even with no aggregate assig
   assert.throws(() => compile(`RULE { ?s :p ?o } WHERE { GROUP BY ?s ?o { ?s :p ?o } [] }`), /Stratification/);
 });
 
-test('WHERE DATA groups read the base graph and create no dependencies', () => {
+test('WHERE GROUND groups read the base graph and create no dependencies', () => {
   const baseGraph = [{ s: { type: 'iri', value: 'http://example/base' }, p: { type: 'iri', value: 'http://example/p' }, o: { type: 'literal', value: 1, datatype: XSD_INTEGER } }];
   const source = `DATA { :data :p 2 . }
     RULE { :derived :p 3 } WHERE {}
-    RULE { :result :out ?n } WHERE DATA { GROUP { ?s :p ?v } [ ?n := COUNT(*) ] }`;
+    RULE { :result :out ?n } WHERE GROUND { GROUP { ?s :p ?v } [ ?n := COUNT(*) ] }`;
   const result = run(source, { baseGraph });
   assert.equal(outputs(result)[0].o.value, 1);
   assert.equal(result.analysis.dependency.edges.length, 0);
@@ -264,6 +264,8 @@ test('group well-formedness enforces fresh aggregate variables and bound argumen
     ['?s :p ?outer . GROUP { SET(?v := ?outer) } []', /before it is bound/],
     ['GROUP { FILTER(?v > 0) ?s :p ?v } []', /before it is bound/],
     ['GROUP { ?s :p ?v . SET(?v := 0) } []', /already bound/],
+    ['?s :p ?outer . GROUP { ?s :q ?v } []', /reuses \?s.*already in use/],
+    ['GROUP { ?s :p ?v } [] GROUP { ?x :q ?y } [ ?v := COUNT(*) ]', /assigns \?v.*already in use/],
   ]) assert.throws(() => compile(`RULE { :result :out true } WHERE { ${body} }`), error);
 });
 
@@ -271,7 +273,7 @@ test('sequential groups preserve earlier outputs without leaking them into later
   const result = run(`DATA { :a :p 1, 2 . :b :p 3 . }
     RULE { :result :out ?total } WHERE {
       GROUP { ?s :p ?v } [ ?n := COUNT(*) ]
-      GROUP { ?s :p ?v } [ ?sum := SUM(?v) ]
+      GROUP { ?other :p ?value } [ ?sum := SUM(?value) ]
       SET(?total := ?n + ?sum)
     }`);
   assert.equal(outputs(result)[0].o.value, 9);

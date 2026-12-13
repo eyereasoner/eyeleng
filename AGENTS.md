@@ -79,12 +79,14 @@ prints timings without changing the baseline; update the baseline with
 - SRL uses `RULE ... WHERE ...`, `SET`, `NOT`, and `GROUP`. Do not import
   N3 syntax or sibling-engine extensions into the conforming grammar.
 - Keep the external base graph separate from the inference graph. `DATA`
-  blocks contribute to inference; `WHERE DATA` and `NOT DATA` match only the
+  blocks contribute to inference; `WHERE GROUND` and `NOT GROUND` match only the
   immutable external base graph and introduce no rule dependencies.
 - Preserve sequential variable scope, open and closed dependencies, and
   run-once classification. Negation and aggregation must see completed
   producer strata. Group patterns receive only their incoming group keys;
-  their local variables do not escape. Aggregate input retains multiplicity.
+  their local variable names remain reserved after the group. Negation
+  locals also remain reserved. A body blank-node label belongs to one triple
+  pattern block. Aggregate input retains multiplicity.
 - Keep synchronous and asynchronous evaluation consistent. Unsupported
   backward-query features fall back to forward evaluation in automatic mode;
   explicit backward mode reports unsupported cases.

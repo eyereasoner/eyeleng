@@ -1320,26 +1320,37 @@ var eyeleng = (() => {
           this.expectValue("{");
           const head2 = this.parseTriplesBlock({ allowPath: false, context: "head" });
           this.expectWord("WHERE");
-          const groundData = this.matchWord("DATA");
+          const groundData = this.matchGround("WHERE");
           this.expectValue("{");
-          const body = this.parseRuleBodyWithBlankNodeScope();
-          return { name, head: head2, body, groundData, runOnce: ruleNeedsRunOnce(head2, body, this.options) };
+          const labels = /* @__PURE__ */ new Map();
+          this.bodyBnodeLabels = labels;
+          this.bodyTripleBlock = 0;
+          const body = this.parseBodyBlockAlreadyOpen();
+          this.bodyBnodeLabels = null;
+          const rule = { name, head: head2, body, groundData, runOnce: ruleNeedsRunOnce(head2, body, this.options) };
+          const nonlocalLabels = [...labels].filter(([, entry]) => entry.nonlocal).map(([label]) => label);
+          if (nonlocalLabels.length > 0) rule.nonlocalBlankNodeLabels = nonlocalLabels;
+          return rule;
         }
-        parseRuleBodyWithBlankNodeScope() {
-          const previous = this.bodyBnodeLabels;
-          this.bodyBnodeLabels = /* @__PURE__ */ new Map();
-          try {
-            return this.parseBodyBlockAlreadyOpen();
-          } finally {
-            this.bodyBnodeLabels = previous;
-          }
+        matchGround(keyword) {
+          if (this.checkWord("DATA")) throw this.error(`Use ${keyword} GROUND to match the base graph`);
+          return this.matchWord("GROUND");
         }
         bodyBlankNodeVariable(label) {
           if (!this.bodyBnodeLabels) this.bodyBnodeLabels = /* @__PURE__ */ new Map();
           if (!this.bodyBnodeLabels.has(label)) {
-            this.bodyBnodeLabels.set(label, this.freshGraphNode({ context: "body" }));
+            this.bodyBnodeLabels.set(label, {
+              term: this.freshGraphNode({ context: "body" }),
+              block: this.bodyTripleBlock
+            });
           }
-          return this.bodyBnodeLabels.get(label);
+          const entry = this.bodyBnodeLabels.get(label);
+          if (entry.block !== this.bodyTripleBlock) {
+            entry.nonlocal = true;
+            entry.block = this.bodyTripleBlock;
+            entry.term = this.freshGraphNode({ context: "body" });
+          }
+          return entry.term;
         }
         parseIRIValue() {
           const token = this.advance();
@@ -1545,15 +1556,12 @@ var eyeleng = (() => {
             } else if (this.matchWord("BIND")) {
               throw this.error("BIND is not part of the SPARQL 1.2 RL grammar; use SET");
             } else if (this.matchWord("NOT")) {
-              const groundData = this.matchWord("DATA");
+              const groundData = this.matchGround("NOT");
               this.expectValue("{");
               const body = this.parseBodyBasicAlreadyOpen();
               clauses.push({ type: "not", body, groundData });
             } else {
-              for (const triple of this.parseTripleStatement({ allowPath: true, context: "body" })) {
-                if (triple.p && triple.p.type === "path") clauses.push({ type: "path", triple });
-                else clauses.push({ type: "triple", triple });
-              }
+              this.parseBodyTriplePatterns(clauses);
             }
             this.consumeOptionalDot();
           }
@@ -1600,14 +1608,18 @@ var eyeleng = (() => {
             } else if (this.matchWord("GROUP")) {
               throw this.error(`GROUP is not allowed inside ${context} blocks by the SRL grammar`);
             } else {
-              for (const triple of this.parseTripleStatement({ allowPath: true, context: "body" })) {
-                if (triple.p && triple.p.type === "path") clauses.push({ type: "path", triple });
-                else clauses.push({ type: "triple", triple });
-              }
+              this.parseBodyTriplePatterns(clauses);
             }
             this.consumeOptionalDot();
           }
           return clauses;
+        }
+        parseBodyTriplePatterns(clauses) {
+          const previous = clauses.at(-1)?.type;
+          if (previous !== "triple" && previous !== "path") this.bodyTripleBlock += 1;
+          for (const triple of this.parseTripleStatement({ allowPath: true, context: "body" })) {
+            clauses.push({ type: triple.p?.type === "path" ? "path" : "triple", triple });
+          }
         }
         parseTerm(options = {}) {
           const token = this.advance();
@@ -1971,7 +1983,11 @@ var eyeleng = (() => {
         if (program.rules.length !== 1 || program.data.length !== 0) {
           throw new Error("Expected exactly one raw body pattern");
         }
-        return { select: null, body: program.rules[0].body, prefixes: program.prefixes, baseIRI: program.baseIRI };
+        const [rule] = program.rules;
+        if (rule.nonlocalBlankNodeLabels) {
+          throw new Error(`Query uses blank node _:${rule.nonlocalBlankNodeLabels[0]} in more than one triple pattern block`);
+        }
+        return { select: null, body: rule.body, prefixes: program.prefixes, baseIRI: program.baseIRI };
       }
       module.exports = { Parser, parse, parseQuery };
     }
@@ -46616,6 +46632,14 @@ ${stripDirectiveLines(chunk)}`;
             });
           }
           diagnostics.push(...sequentialWellFormednessDiagnostics(rule.body, name, program.prefixes || {}, initialBound));
+          for (const label of rule.nonlocalBlankNodeLabels || []) {
+            diagnostics.push({
+              code: "nonlocal-blank-node",
+              severity: "error",
+              rule: name,
+              message: `${displayRuleName(name, program.prefixes || {})} uses blank node _:${label} in more than one triple pattern block`
+            });
+          }
         });
         if (options.checkStratification !== false) {
           for (const cycle of dependency.unstratifiedCycles) diagnostics.push({
@@ -46904,71 +46928,81 @@ ${stripDirectiveLines(chunk)}`;
       }
       function sequentialWellFormednessDiagnostics(clauses, ruleNameValue, prefixes = {}, initialBound = /* @__PURE__ */ new Set()) {
         const diagnostics = [];
-        function visit(items, initialBound2, scopeLabel) {
+        const error = (code, message) => diagnostics.push({
+          code,
+          severity: "error",
+          rule: ruleNameValue,
+          message: `${displayRuleName(ruleNameValue, prefixes)} ${message}`
+        });
+        function visit(items, initialBound2, initialInUse, scopeLabel) {
           const bound = new Set(initialBound2);
+          const inUse = new Set(initialInUse);
+          function reserveLocals(inner) {
+            for (const names of [inner.bound, inner.inUse]) {
+              for (const name of names) if (!bound.has(name)) inUse.add(name);
+            }
+          }
           for (const clause of items) {
             if (clause.type === "triple" || clause.type === "path") {
-              collectTripleVars(clause.triple, bound);
+              if (inUse.size === 0) {
+                collectTripleVars(clause.triple, bound);
+              } else {
+                const names = /* @__PURE__ */ new Set();
+                collectTripleVars(clause.triple, names);
+                for (const name of names) {
+                  if (inUse.has(name)) error("variable-already-in-use", `pattern reuses ?${name}, which is already in use${scopeLabel}`);
+                  bound.add(name);
+                }
+              }
             } else if (clause.type === "filter") {
               for (const variable2 of expressionVariables(clause.expr)) {
                 if (!bound.has(variable2)) {
-                  diagnostics.push({
-                    code: "unbound-filter-variable",
-                    severity: "error",
-                    rule: ruleNameValue,
-                    message: `${displayRuleName(ruleNameValue, prefixes)} FILTER uses ?${variable2} before it is bound${scopeLabel}`
-                  });
+                  error("unbound-filter-variable", `FILTER uses ?${variable2} before it is bound${scopeLabel}`);
                 }
               }
             } else if (clause.type === "set" || clause.type === "bind") {
               if (bound.has(clause.variable)) {
-                diagnostics.push({
-                  code: "assignment-variable-already-bound",
-                  severity: "error",
-                  rule: ruleNameValue,
-                  message: `${displayRuleName(ruleNameValue, prefixes)} SET assigns ?${clause.variable}, but that variable is already bound${scopeLabel}`
-                });
+                error("assignment-variable-already-bound", `SET assigns ?${clause.variable}, but that variable is already bound${scopeLabel}`);
+              } else if (inUse.has(clause.variable)) {
+                error("variable-already-in-use", `SET assigns ?${clause.variable}, but that variable is already in use${scopeLabel}`);
               }
               for (const variable2 of expressionVariables(clause.expr)) {
                 if (!bound.has(variable2)) {
-                  diagnostics.push({
-                    code: "unbound-assignment-variable",
-                    severity: "error",
-                    rule: ruleNameValue,
-                    message: `${displayRuleName(ruleNameValue, prefixes)} SET expression uses ?${variable2} before it is bound${scopeLabel}`
-                  });
+                  error("unbound-assignment-variable", `SET expression uses ?${variable2} before it is bound${scopeLabel}`);
                 }
               }
               bound.add(clause.variable);
             } else if (clause.type === "not") {
-              visit(clause.body, bound, " inside NOT");
+              reserveLocals(visit(clause.body, bound, inUse, " inside NOT"));
             } else if (clause.type === "group") {
-              const initial = new Set(clause.keys.filter((key) => bound.has(key)));
-              const inner = visit(clause.pattern, initial, " inside GROUP");
-              const error = (code, message) => diagnostics.push({
-                code,
-                severity: "error",
-                rule: ruleNameValue,
-                message: `${displayRuleName(ruleNameValue, prefixes)} ${message}`
-              });
+              const keys = new Set(clause.keys);
+              const initial = /* @__PURE__ */ new Set();
+              const reserved = new Set(inUse);
+              for (const name of bound) {
+                if (keys.has(name)) initial.add(name);
+                else reserved.add(name);
+              }
+              const inner = visit(clause.pattern, initial, reserved, " inside GROUP");
               for (const key of clause.keys) {
-                if (!inner.has(key)) error("unbound-group-key", `GROUP key ?${key} is not bound in the group pattern`);
+                if (!inner.bound.has(key)) error("unbound-group-key", `GROUP key ?${key} is not bound in the group pattern`);
               }
               const assigned = /* @__PURE__ */ new Set();
               for (const aggregation of clause.aggregations) {
                 const { variable: variable2, function: fn } = aggregation;
-                if (inner.has(variable2) || bound.has(variable2)) error("aggregation-variable-already-bound", `GROUP assigns ?${variable2}, but that variable is already bound`);
+                if (inner.bound.has(variable2) || bound.has(variable2)) error("aggregation-variable-already-bound", `GROUP assigns ?${variable2}, but that variable is already bound`);
+                else if (inner.inUse.has(variable2)) error("variable-already-in-use", `GROUP assigns ?${variable2}, but that variable is already in use`);
                 if (assigned.has(variable2)) error("duplicate-aggregation-variable", `GROUP assigns ?${variable2} more than once`);
-                if (fn.argument !== "*" && !inner.has(fn.argument)) error("unbound-aggregation-argument", `GROUP aggregate uses unbound variable ?${fn.argument}`);
+                if (fn.argument !== "*" && !inner.bound.has(fn.argument)) error("unbound-aggregation-argument", `GROUP aggregate uses unbound variable ?${fn.argument}`);
                 assigned.add(variable2);
               }
               for (const key of clause.keys) bound.add(key);
               for (const variable2 of assigned) bound.add(variable2);
+              reserveLocals(inner);
             }
           }
-          return bound;
+          return { bound, inUse };
         }
-        visit(clauses, initialBound, "");
+        visit(clauses, initialBound, /* @__PURE__ */ new Set(), "");
         return diagnostics;
       }
       function bodyTriplePatterns(clauses, wantNegative, inNegativeContext = false) {

@@ -39,7 +39,37 @@ WHERE { ?s :p1 _:b . _:b :p2 ?o }`;
   assert(result.inferred.some((triple) => triple.s.value === 'http://example/s1' && triple.p.value === 'http://example/q' && triple.o.value === 'http://example/o'));
 });
 
-test('WHERE DATA does not create rule dependencies and ignores inferred input', () => {
+test('blank-node labels in rule bodies belong to a single triple pattern block', () => {
+  for (const body of [
+    '_:b :p :a . FILTER(true) _:b :q :a',
+    '_:b :p :a . NOT { _:b :q :a }',
+    'NOT { _:b :p :a } _:b :q :a',
+    'GROUP { :a :p <<( _:b :q :c )>> } [] _:b :r :a',
+  ]) {
+    const source = `PREFIX : <http://example/> RULE { :a :out true } WHERE { ${body} }`;
+    assert.doesNotThrow(() => eyeleng.parse(source));
+    assert.throws(() => eyeleng.compile(source), /uses blank node _:b in more than one triple pattern block/);
+    const { diagnostics } = eyeleng.compile(source, { throwOnDiagnostics: false });
+    assert.deepEqual(diagnostics.map(({ code }) => code), ['nonlocal-blank-node']);
+  }
+  assert.throws(() => eyeleng.parseQuery('_:b <urn:p> <urn:a> . FILTER(true) _:b <urn:q> <urn:a>'),
+    /Query uses blank node _:b in more than one triple pattern block/);
+});
+
+test('variable names introduced in NOT remain reserved in the rule body', () => {
+  for (const later of ['?local :q :a', 'SET(?local := 1)', 'NOT { ?local :q :a }']) {
+    const source = `PREFIX : <http://example/> RULE { :a :out true }
+WHERE { NOT { ?local :p :a } ${later} }`;
+    assert.throws(() => eyeleng.compile(source), /\?local.*already in use/);
+  }
+});
+
+test('obsolete base-graph keywords report the GROUND spelling', () => {
+  assert.throws(() => eyeleng.parse('RULE {} WHERE DATA {}'), /Use WHERE GROUND/);
+  assert.throws(() => eyeleng.parse('RULE {} WHERE { NOT DATA {} }'), /Use NOT GROUND/);
+});
+
+test('WHERE GROUND does not create rule dependencies and ignores inferred input', () => {
   const base = [
     t('http://example/x2', 'http://example/distanceMiles', literal(10, XSD_INTEGER)),
   ];
@@ -47,7 +77,7 @@ test('WHERE DATA does not create rule dependencies and ignores inferred input', 
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 RULE { :x3 :distanceMiles 20 } WHERE {}
 RULE { ?x :distanceKm ?kilometers }
-WHERE DATA {
+WHERE GROUND {
   ?x :distanceMiles ?miles
   NOT { ?x :distanceKm ?km }
   SET(?kilometers := xsd:integer(?miles * 1.60934))
@@ -59,7 +89,7 @@ WHERE DATA {
   assert(!result.inferred.some((triple) => triple.s.value === 'http://example/x3' && triple.p.value === 'http://example/distanceKm'));
 });
 
-test('NOT DATA does not create a rule dependency on an inferred predicate', () => {
+test('NOT GROUND does not create a rule dependency on an inferred predicate', () => {
   const base = [
     t('http://example/x1', 'http://example/distanceMiles', literal(1, XSD_INTEGER)),
     t('http://example/x1', 'http://example/distanceKm', literal(1.6, 'http://www.w3.org/2001/XMLSchema#decimal')),
@@ -70,7 +100,7 @@ PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 RULE { ?x :distanceKm ?kilometers }
 WHERE {
   ?x :distanceMiles ?miles
-  NOT DATA { ?x :distanceKm ?km }
+  NOT GROUND { ?x :distanceKm ?km }
   SET(?kilometers := xsd:integer(?miles * 1.60934))
 }`;
   const compiled = eyeleng.compile(source, { strictGrammar: true, baseGraph: base });
@@ -197,9 +227,9 @@ test('queries demanding constructed triple terms use forward evaluation', () => 
   assert.equal(result.query.bindings.length, 3);
 });
 
-test('WHERE DATA triple-term construction ignores inferred producers', () => {
+test('WHERE GROUND triple-term construction ignores inferred producers', () => {
   const source = `PREFIX : <http://example/>
-RULE { ?s :quoted <<( ?s :p ?o )>> } WHERE DATA { ?s :p ?o }
+RULE { ?s :quoted <<( ?s :p ?o )>> } WHERE GROUND { ?s :p ?o }
 RULE { :inferred :p :o } WHERE {}`;
   const baseGraph = [t('http://example/base', 'http://example/p', iri('http://example/o'))];
   const compiled = eyeleng.compile(source, { baseGraph });

@@ -44,14 +44,15 @@ test('playground inline scripts are syntactically valid', () => {
   assert.ok(checked > 0, 'expected at least one inline playground script');
 });
 
-test('browser bundle evaluates the November draft group aggregates', () => {
+test('browser bundle evaluates groups over the base graph with WHERE GROUND', () => {
   const bundle = fs.readFileSync(path.join(root, 'dist', 'browser', 'eyeleng.browser.js'), 'utf8');
   const context = vm.createContext({});
   vm.runInContext(bundle, context, { filename: 'eyeleng.browser.js' });
   const source = `PREFIX : <http://example/>
-    DATA { :a :p 1, 2 . }
-    RULE { :result :out ?n } WHERE { GROUP { ?s :p ?v } [ ?n := SUM(?v) ] }`;
-  assert.equal(context.eyeleng.run(source).inferred.find((triple) => triple.p.value === 'http://example/out').o.value, 3);
+    DATA { :a :p 2 . }
+    RULE { :result :out ?n } WHERE GROUND { GROUP { ?s :p ?v } [ ?n := SUM(?v) ] }`;
+  const out = context.eyeleng.run(source).inferred.find((triple) => triple.p.value === 'http://example/out');
+  assert.equal(out.o.value, 0);
 });
 
 test('playground uses the generated browser API bundle', () => {

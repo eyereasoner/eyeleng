@@ -112,28 +112,41 @@ class Parser {
     this.expectValue('{');
     const head = this.parseTriplesBlock({ allowPath: false, context: 'head' });
     this.expectWord('WHERE');
-    const groundData = this.matchWord('DATA');
+    const groundData = this.matchGround('WHERE');
     this.expectValue('{');
-    const body = this.parseRuleBodyWithBlankNodeScope();
-    return { name, head, body, groundData, runOnce: ruleNeedsRunOnce(head, body, this.options) };
+    const labels = new Map();
+    this.bodyBnodeLabels = labels;
+    this.bodyTripleBlock = 0;
+    const body = this.parseBodyBlockAlreadyOpen();
+    this.bodyBnodeLabels = null;
+    const rule = { name, head, body, groundData, runOnce: ruleNeedsRunOnce(head, body, this.options) };
+    // Keep syntax parsing separate from the rule's well-formedness check.
+    const nonlocalLabels = [...labels].filter(([, entry]) => entry.nonlocal).map(([label]) => label);
+    if (nonlocalLabels.length > 0) rule.nonlocalBlankNodeLabels = nonlocalLabels;
+    return rule;
   }
 
-  parseRuleBodyWithBlankNodeScope() {
-    const previous = this.bodyBnodeLabels;
-    this.bodyBnodeLabels = new Map();
-    try {
-      return this.parseBodyBlockAlreadyOpen();
-    } finally {
-      this.bodyBnodeLabels = previous;
-    }
+  matchGround(keyword) {
+    if (this.checkWord('DATA')) throw this.error(`Use ${keyword} GROUND to match the base graph`);
+    return this.matchWord('GROUND');
   }
 
   bodyBlankNodeVariable(label) {
     if (!this.bodyBnodeLabels) this.bodyBnodeLabels = new Map();
     if (!this.bodyBnodeLabels.has(label)) {
-      this.bodyBnodeLabels.set(label, this.freshGraphNode({ context: 'body' }));
+      this.bodyBnodeLabels.set(label, {
+        term: this.freshGraphNode({ context: 'body' }),
+        block: this.bodyTripleBlock,
+      });
     }
-    return this.bodyBnodeLabels.get(label);
+    const entry = this.bodyBnodeLabels.get(label);
+    if (entry.block !== this.bodyTripleBlock) {
+      // Avoid treating the invalid label as a shared variable during analysis.
+      entry.nonlocal = true;
+      entry.block = this.bodyTripleBlock;
+      entry.term = this.freshGraphNode({ context: 'body' });
+    }
+    return entry.term;
   }
 
   parseIRIValue() {
@@ -368,15 +381,12 @@ class Parser {
       } else if (this.matchWord('BIND')) {
         throw this.error('BIND is not part of the SPARQL 1.2 RL grammar; use SET');
       } else if (this.matchWord('NOT')) {
-        const groundData = this.matchWord('DATA');
+        const groundData = this.matchGround('NOT');
         this.expectValue('{');
         const body = this.parseBodyBasicAlreadyOpen();
         clauses.push({ type: 'not', body, groundData });
       } else {
-        for (const triple of this.parseTripleStatement({ allowPath: true, context: 'body' })) {
-          if (triple.p && triple.p.type === 'path') clauses.push({ type: 'path', triple });
-          else clauses.push({ type: 'triple', triple });
-        }
+        this.parseBodyTriplePatterns(clauses);
       }
       this.consumeOptionalDot();
     }
@@ -425,16 +435,20 @@ class Parser {
       } else if (this.matchWord('GROUP')) {
         throw this.error(`GROUP is not allowed inside ${context} blocks by the SRL grammar`);
       } else {
-        for (const triple of this.parseTripleStatement({ allowPath: true, context: 'body' })) {
-          if (triple.p && triple.p.type === 'path') clauses.push({ type: 'path', triple });
-          else clauses.push({ type: 'triple', triple });
-        }
+        this.parseBodyTriplePatterns(clauses);
       }
       this.consumeOptionalDot();
     }
     return clauses;
   }
 
+  parseBodyTriplePatterns(clauses) {
+    const previous = clauses.at(-1)?.type;
+    if (previous !== 'triple' && previous !== 'path') this.bodyTripleBlock += 1;
+    for (const triple of this.parseTripleStatement({ allowPath: true, context: 'body' })) {
+      clauses.push({ type: triple.p?.type === 'path' ? 'path' : 'triple', triple });
+    }
+  }
   parseTerm(options = {}) {
     const token = this.advance();
     if (token.type === 'operator' && (token.value === '+' || token.value === '-') && this.peek().type === 'number') {
@@ -808,7 +822,11 @@ function parseQuery(source, options = {}) {
   if (program.rules.length !== 1 || program.data.length !== 0) {
     throw new Error('Expected exactly one raw body pattern');
   }
-  return { select: null, body: program.rules[0].body, prefixes: program.prefixes, baseIRI: program.baseIRI };
+  const [rule] = program.rules;
+  if (rule.nonlocalBlankNodeLabels) {
+    throw new Error(`Query uses blank node _:${rule.nonlocalBlankNodeLabels[0]} in more than one triple pattern block`);
+  }
+  return { select: null, body: rule.body, prefixes: program.prefixes, baseIRI: program.baseIRI };
 }
 
 module.exports = { Parser, parse, parseQuery };

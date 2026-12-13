@@ -8,7 +8,7 @@
 
 **Eyeleng** is a JavaScript implementation of **SPARQL 1.2 RL (SRL)**, following the W3C Recommendation-track specification at <https://www.w3.org/TR/sparql12-rl/>.
 
-> Status: Eyeleng tracks the [SPARQL 1.2 RL Working Draft of 05 November 2026](https://www.w3.org/TR/2026/WD-sparql12-rl-20261105/), checked on 07 November 2026. It may change as the specification advances.
+> Status: Eyeleng tracks the [SPARQL 1.2 RL Working Draft of 07 December 2026](https://www.w3.org/TR/2026/WD-sparql12-rl-20261207/), checked on 13 December 2026. It may change as the specification advances.
 
 > [!TIP]
 > [Try Eyeleng in the browser](https://eyereasoner.github.io/eyeleng/playground).
@@ -31,14 +31,20 @@
 
 Eyeleng distinguishes the two graphs used by SPARQL 1.2 RL:
 
-- **base graph** — external RDF supplied by the caller, for example with `--data`; `WHERE DATA` and `NOT DATA` match this graph only;
+- **base graph** — external RDF supplied by the caller, for example with `--data`; `WHERE GROUND` and `NOT GROUND` match this graph only;
 - **inference graph** — starts with triples from SRL `DATA { ... }` blocks and grows with rule conclusions.
 
-Normal rule bodies match the union of the base and inference graphs, while `WHERE DATA` and `NOT DATA` clauses match only the base graph and create no rule dependencies.
+Normal rule bodies match the union of the base and inference graphs, while `WHERE GROUND` and `NOT GROUND` clauses match only the base graph and create no rule dependencies.
 
 ## Rule syntax
 
-Eyeleng follows the current SPARQL 1.2 RL grammar: rules use `RULE ... WHERE ...`. Legacy `IF ... THEN` and `FOR ?var IN ...` forms are rejected.
+Rules use `RULE ... WHERE ...`. To migrate rule bodies from earlier drafts, use
+`WHERE GROUND` and `NOT GROUND` for base-graph matching. Standalone `DATA` blocks
+still supply inference facts.
+
+A variable introduced inside `NOT` or local to a group pattern cannot be reused
+after that scope ends. A blank-node label can be shared across adjacent triple
+patterns in one block. `FILTER`, `SET`, `NOT`, and `GROUP` end the block.
 
 Groups evaluate their pattern for each incoming solution, using only group keys
 as input bindings. Only the keys and aggregate results leave the group pattern;

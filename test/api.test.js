@@ -222,10 +222,10 @@ RULE { ?x :q ?y } WHERE { ?x :p ?y }
   assert.equal(result.query.bindings[0].y.value, 'http://example/b');
 });
 
-test('WHERE DATA rules fall back to forward query evaluation', () => {
+test('WHERE GROUND rules fall back to forward query evaluation', () => {
   const source = `
 PREFIX : <http://example/>
-RULE { ?x :q ?y } WHERE DATA { ?x :p ?y }
+RULE { ?x :q ?y } WHERE GROUND { ?x :p ?y }
 `;
   const options = {
     baseGraph: [{ s: iri('http://example/a'), p: iri('http://example/p'), o: iri('http://example/b') }],
@@ -236,12 +236,12 @@ RULE { ?x :q ?y } WHERE DATA { ?x :p ?y }
   assert.equal(result.query.bindings[0].y.value, 'http://example/b');
 });
 
-test('NOT DATA query clauses use only the immutable base graph', () => {
+test('NOT GROUND query clauses use only the immutable base graph', () => {
   const result = runQuery(`
 PREFIX : <http://example/>
 DATA { :a :seed true . }
 RULE { :a :blocked true } WHERE { :a :seed true }
-`, ':a :seed true . NOT DATA { :a :blocked true }');
+`, ':a :seed true . NOT GROUND { :a :blocked true }');
   assert.equal(result.query.mode, 'forward');
   assert.equal(result.query.bindings.length, 1);
 });
@@ -741,28 +741,29 @@ RULE { ?x :twoStep ?y } WHERE { ?x :q/:q ?y }
 
 
 
-test('WHERE DATA matches only the immutable ground-data graph', () => {
+test('WHERE GROUND matches only the immutable ground-data graph', () => {
   const result = run(`
 PREFIX : <http://example/>
 DATA { :a :seed :x . }
 RULE { ?x :derived :yes } WHERE { ?x :seed :x }
-RULE { ?x :groundOnly :yes } WHERE DATA { ?x :derived :yes }
+RULE { ?x :groundOnly :yes } WHERE GROUND { ?x :derived :yes }
 `);
   const keys = result.inferred.map(tripleKey);
   assert(keys.some((key) => key.includes('http://example/derived')));
   assert(!keys.some((key) => key.includes('http://example/groundOnly')));
 });
 
-test('NOT DATA ignores inferred triples but sees input and DATA triples', () => {
+test('NOT GROUND ignores rule conclusions and DATA blocks', () => {
   const result = run(`
 PREFIX : <http://example/>
-DATA { :a :seed :x . }
+DATA { :a :seed :x . :b :seed :x . :b :blocked :yes . }
 RULE { ?x :blocked :yes } WHERE { ?x :seed :x }
-RULE { ?x :allowed :yes } WHERE { ?x :seed :x . NOT DATA { ?x :blocked :yes } }
+RULE { ?x :allowed :yes } WHERE { ?x :seed :x . NOT GROUND { ?x :blocked :yes } }
 `);
   const keys = result.inferred.map(tripleKey);
   assert(keys.some((key) => key.includes('http://example/blocked')));
-  assert(keys.some((key) => key.includes('http://example/allowed')));
+  assert.deepEqual(result.inferred.filter((triple) => triple.p.value === 'http://example/allowed').map((triple) => triple.s.value).sort(),
+    ['http://example/a', 'http://example/b']);
 });
 
 test('legacy FOR clauses are rejected by the current grammar', () => {
